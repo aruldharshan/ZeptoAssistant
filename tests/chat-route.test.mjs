@@ -376,7 +376,7 @@ test("order-status questions load the latest order and resolve its internal ID",
         formattedStatus: "DELIVERED",
         placedTime: "2026-06-03T14:06:53.384Z",
         grandTotalAmount: 25000,
-        userAddressFormatted: "must not be sent to the model",
+        userAddressFormatted: "123 Demo Street, Hyderabad",
         shipments: [{
           status: "DELIVERED",
           products: [
@@ -415,13 +415,16 @@ test("order-status questions load the latest order and resolve its internal ID",
     ["get_order_detail"],
   );
   assert.match(route.requests[0].instructions, /newest first/);
+  assert.match(route.requests[0].instructions, /Always include the order's placedTime/);
+  assert.match(route.requests[0].instructions, /userAddressFormatted delivery location/);
   const detailOutput = route.requests[1].input.find(
     (item) => item.type === "function_call_output" && item.call_id === "status-1",
   );
   const detailData = JSON.parse(detailOutput.output);
   assert.equal(detailData.orderDetails.formattedStatus, "DELIVERED");
+  assert.equal(detailData.orderDetails.placedTime, "2026-06-03T14:06:53.384Z");
+  assert.equal(detailData.orderDetails.userAddressFormatted, "123 Demo Street, Hyderabad");
   assert.equal(detailData.orderDetails.shipments[0].products[0].productName, "Creatine");
-  assert.equal(JSON.stringify(detailData).includes("must not be sent to the model"), false);
   assert.equal(result.body.orderHistoryPagesChecked, 1);
 });
 

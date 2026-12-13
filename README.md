@@ -1,4 +1,4 @@
-My Personal Assistant is a Zepto-focused shopping chat that connects to Zepto's MCP tools. Ask about products, carts, order status, deliveries, or order history. Status questions retrieve the latest order and its shipment details; history searches continue through pages until Zepto returns an empty page and show how many pages and orders were checked. The assistant can help build a cart and start checkout. It must show the exact items, total, and payment method and receive your confirmation before placing an order.
+My Personal Assistant is a Zepto-focused shopping chat that connects to Zepto's MCP tools. Ask about products, carts, order status, deliveries, or order history. Status questions retrieve the latest order, shipment details, placement time, and delivery location when Zepto provides them; history searches continue through pages until Zepto returns an empty page and show how many pages and orders were checked. The assistant can help build a cart and start checkout. It must show the exact items, total, and payment method and receive your confirmation before placing an order.
 
 Copy `.env.example` to `.env.local` and add your model provider credentials:
 

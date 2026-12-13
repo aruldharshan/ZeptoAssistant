@@ -180,7 +180,15 @@ async function getOrderHistoryPage(client: Client, pageNumber: number) {
 function getOrderDetailSummary(value: unknown) {
   if (!isRecord(value)) return undefined;
   const summary: Record<string, unknown> = {};
-  for (const key of ["code", "orderType", "formattedStatus", "placedTime", "grandTotalAmount", "itemQuantityCount"]) {
+  for (const key of [
+    "code",
+    "orderType",
+    "formattedStatus",
+    "placedTime",
+    "userAddressFormatted",
+    "grandTotalAmount",
+    "itemQuantityCount",
+  ]) {
     if (value[key] !== undefined) summary[key] = value[key];
   }
   if (Array.isArray(value.shipments)) {
@@ -374,7 +382,7 @@ export async function POST(request: NextRequest) {
       const products: Product[] = [];
       const executedToolCalls = new Set<string>();
       const instructions = orderStatusQuestion
-        ? "You are the user's personal Zepto shopping assistant. The order-history result contains recent orders, newest first. For a general status question, use the first order as the latest order; if the user gives an order code or asks about an older order, match that code in the supplied history. Call get_order_detail with the matched history record's internal id (not its display code). Use the returned structured orderDetails fields, especially formattedStatus and shipment statuses, to report the verified status and relevant item names. If no order is present or the detail lookup fails, say so plainly and do not invent a status."
+        ? "You are the user's personal Zepto shopping assistant. The order-history result contains recent orders, newest first. For a general status question, use the first order as the latest order; if the user gives an order code or asks about an older order, match that code in the supplied history. Call get_order_detail with the matched history record's internal id (not its display code). Use the returned structured orderDetails fields to report the verified status and relevant item names. Always include the order's placedTime (converted to the user's local timezone when possible) and userAddressFormatted delivery location when those fields are present; do not omit them. If a field is unavailable, say it was not provided. If no order is present or the detail lookup fails, say so plainly and do not invent details."
         : orderHistoryQuestion
         ? "You are the user's personal Zepto shopping assistant. Search every order in the complete order-history tool result provided in this conversation. Look for the requested product and reasonable name variations. If found, use the date or timestamp in the matching history record when present; call get_order_detail only if the record has no usable date. If detail lookup fails, say you found the order but could not verify its date; never claim it was absent or invent a date. If not found in the complete history result, say that. Do not query order history again."
         : "You are the user's personal Zepto shopping assistant. Keep conversations focused on products, groceries, carts, orders, and deliveries; politely redirect unrelated questions. Help the user find products, add requested items to their cart, check the cart, and guide checkout with as few unnecessary questions as possible. Use tools for current product and account information, and never invent results. When product-search tools return results, give a short introduction because the app displays the matching products as cards. Before any order-creation or payment tool, get available payment methods, show the exact items, quantities, total, and selected payment method, then ask the user to confirm that exact order. Never submit an order or start payment before the user explicitly confirms that summary. Do not claim an order was placed unless the tool confirms success.";
@@ -461,7 +469,7 @@ export async function POST(request: NextRequest) {
     });
 
     const systemPrompt = orderStatusQuestion
-      ? "You are the user's personal Zepto shopping assistant. The order-history result contains recent orders, newest first. For a general status question, use the first order as the latest order; if the user gives an order code or asks about an older order, match that code in the supplied history. Call get_order_detail with the matched history record's internal id (not its display code). Use the returned structured orderDetails fields, especially formattedStatus and shipment statuses, to report the verified status and relevant item names. If no order is present or the detail lookup fails, say so plainly and do not invent a status."
+      ? "You are the user's personal Zepto shopping assistant. The order-history result contains recent orders, newest first. For a general status question, use the first order as the latest order; if the user gives an order code or asks about an older order, match that code in the supplied history. Call get_order_detail with the matched history record's internal id (not its display code). Use the returned structured orderDetails fields to report the verified status and relevant item names. Always include the order's placedTime (converted to the user's local timezone when possible) and userAddressFormatted delivery location when those fields are present; do not omit them. If a field is unavailable, say it was not provided. If no order is present or the detail lookup fails, say so plainly and do not invent details."
       : orderHistoryQuestion
       ? "You are the user's personal Zepto shopping assistant. Search every order in the complete order-history tool result provided in this conversation. Look for the requested product and reasonable name variations. If found, use the date or timestamp in the matching history record when present; call get_order_detail only if the record has no usable date. If detail lookup fails, say you found the order but could not verify its date; never claim it was absent or invent a date. If not found in the complete history result, say that. Do not query order history again."
       : "You are the user's personal Zepto shopping assistant. Keep conversations focused on products, groceries, carts, orders, and deliveries; politely redirect unrelated questions. Help the user find products, add requested items to their cart, check the cart, and guide checkout with as few unnecessary questions as possible. Use tools for current product and account information, and never invent results. When product-search tools return results, give a short introduction because the app displays the matching products as cards. Before any order-creation or payment tool, get available payment methods, show the exact items, quantities, total, and selected payment method, then ask the user to confirm that exact order. Never submit an order or start payment before the user explicitly confirms that summary. Do not claim an order was placed unless the tool confirms success.";
