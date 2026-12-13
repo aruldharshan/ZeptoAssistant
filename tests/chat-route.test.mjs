@@ -40,6 +40,12 @@ function loadRoute(env, options = {}) {
           content: [{ type: "text", text: "Catalog search completed." }],
         };
       }
+      if (params.name === "get_order_detail" && options.orderDetails) {
+        return {
+          structuredContent: options.orderDetails,
+          content: [{ type: "text", text: "Order detail loaded." }],
+        };
+      }
       return { content: [{ type: "text", text: "found" }] };
     },
   };
@@ -327,7 +333,7 @@ test("order-detail internal server errors retry with exponential delay", async (
   assert.equal(route.calls.filter((call) => call.name === "get_order_detail").length, 2);
 });
 
-test("delivery questions use shopping tools without the order-history-only prompt", async () => {
+test("general delivery questions use shopping tools without the order-history-only prompt", async () => {
   const route = loadRoute(
     {
       AZURE_OPENAI_API_KEY: "test-key",
@@ -336,19 +342,87 @@ test("delivery questions use shopping tools without the order-history-only promp
     },
     {
       responses: [
-        { status: "completed", output: [], output_text: "Your latest order is on its way." },
+        { status: "completed", output: [], output_text: "Zepto delivery usually takes around 10 minutes." },
       ],
     },
   );
   const result = await route.post({
     json: async () => ({
-      messages: [{ role: "user", content: "Track my latest Zepto delivery." }],
+      messages: [{ role: "user", content: "How long does Zepto delivery usually take?" }],
     }),
   });
   assert.equal(result.status, 200);
-  assert.equal(result.body.message, "Your latest order is on its way.");
+  assert.equal(result.body.message, "Zepto delivery usually takes around 10 minutes.");
   assert.equal(route.requests[0].tools.length, 5);
   assert.doesNotMatch(route.requests[0].instructions, /past purchase/);
+});
+
+test("order-status questions load the latest order and resolve its internal ID", async () => {
+  const route = loadRoute(
+    {
+      AZURE_OPENAI_API_KEY: "test-key",
+      AZURE_OPENAI_ENDPOINT: "https://example.invalid/openai/v1",
+      AZURE_OPENAI_DEPLOYMENT: "test-deployment",
+    },
+    {
+      historyPages: [[{
+        id: "internal-latest-order",
+        code: "DISPLAY-LATEST",
+        formattedStatus: "DELIVERED",
+      }]],
+      orderDetails: {
+        id: "internal-latest-order",
+        code: "DISPLAY-LATEST",
+        formattedStatus: "DELIVERED",
+        placedTime: "2026-06-03T14:06:53.384Z",
+        grandTotalAmount: 25000,
+        userAddressFormatted: "must not be sent to the model",
+        shipments: [{
+          status: "DELIVERED",
+          products: [
+            { productName: "Creatine", status: "DELIVERED", quantity: 1 },
+          ],
+        }],
+      },
+      responses: [
+        {
+          status: "completed",
+          output: [{
+            type: "function_call",
+            name: "get_order_detail",
+            call_id: "status-1",
+            arguments: '{"orderId":"DISPLAY-LATEST"}',
+          }],
+        },
+        { status: "completed", output: [], output_text: "Your latest order is delivered." },
+      ],
+    },
+  );
+  const result = await route.post({
+    json: async () => ({
+      messages: [{ role: "user", content: "What is my order status?" }],
+    }),
+  });
+
+  assert.equal(result.status, 200);
+  assert.equal(result.body.message, "Your latest order is delivered.");
+  assert.deepEqual(
+    Array.from(route.calls, (call) => [call.name, call.arguments.pageNumber ?? call.arguments.orderId]),
+    [["list_order_history", 1], ["get_order_detail", "internal-latest-order"]],
+  );
+  assert.deepEqual(
+    Array.from(route.requests[0].tools, (tool) => tool.name),
+    ["get_order_detail"],
+  );
+  assert.match(route.requests[0].instructions, /newest first/);
+  const detailOutput = route.requests[1].input.find(
+    (item) => item.type === "function_call_output" && item.call_id === "status-1",
+  );
+  const detailData = JSON.parse(detailOutput.output);
+  assert.equal(detailData.orderDetails.formattedStatus, "DELIVERED");
+  assert.equal(detailData.orderDetails.shipments[0].products[0].productName, "Creatine");
+  assert.equal(JSON.stringify(detailData).includes("must not be sent to the model"), false);
+  assert.equal(result.body.orderHistoryPagesChecked, 1);
 });
 
 test("product searches return structured catalog cards after past-order lookup", async () => {

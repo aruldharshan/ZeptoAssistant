@@ -103,6 +103,16 @@ function isOrderHistoryQuestion(messages: ChatMessage[]) {
   );
 }
 
+function isOrderStatusQuestion(messages: ChatMessage[]) {
+  const latestUserMessage =
+    [...messages].reverse().find((message) => message.role === "user")?.content ?? "";
+  return (
+    /\b(?:order|delivery)\s+status\b|\bstatus\s+(?:of|for)\s+(?:my|the|this|that|order|delivery)\b|\bwhere\s+is\s+(?:my|the)\s+(?:order|delivery)\b|\b(?:track|check|show)\s+(?:my\s+)?(?:(?:latest|last|current|recent)\s+)?(?:zepto\s+)?(?:order|delivery)\b|\bhas\s+my\s+order\b/i.test(
+      latestUserMessage,
+    )
+  );
+}
+
 function hasConfirmedOrderSummary(messages: ChatMessage[], toolName: string) {
   const userIndex = messages.map((message) => message.role).lastIndexOf("user");
   if (userIndex < 1) return false;
@@ -137,16 +147,7 @@ async function getCompleteOrderHistory(client: Client) {
   const seenPages = new Set<string>();
 
   for (let pageNumber = 1; pageNumber <= MAX_ORDER_HISTORY_PAGES; pageNumber += 1) {
-    const result = await callMcpToolWithRetry(
-      client,
-      "list_order_history",
-      { limit: ORDER_HISTORY_PAGE_SIZE, pageNumber },
-    );
-
-    const page = result.structuredContent;
-    if (!isRecord(page) || !Array.isArray(page.orders) || !page.orders.every(isRecord)) {
-      throw new Error(`Zepto returned an invalid order-history page (${pageNumber})`);
-    }
+    const page = await getOrderHistoryPage(client, pageNumber);
 
     if (page.orders.length === 0) {
       return { pagesChecked: pageNumber, orders };
@@ -161,6 +162,46 @@ async function getCompleteOrderHistory(client: Client) {
   }
 
   throw new Error(`Order history exceeds the ${MAX_ORDER_HISTORY_PAGES}-page safety limit`);
+}
+
+async function getOrderHistoryPage(client: Client, pageNumber: number) {
+  const result = await callMcpToolWithRetry(
+    client,
+    "list_order_history",
+    { limit: ORDER_HISTORY_PAGE_SIZE, pageNumber },
+  );
+  const page = result.structuredContent;
+  if (!isRecord(page) || !Array.isArray(page.orders) || !page.orders.every(isRecord)) {
+    throw new Error(`Zepto returned an invalid order-history page (${pageNumber})`);
+  }
+  return { orders: page.orders };
+}
+
+function getOrderDetailSummary(value: unknown) {
+  if (!isRecord(value)) return undefined;
+  const summary: Record<string, unknown> = {};
+  for (const key of ["code", "orderType", "formattedStatus", "placedTime", "grandTotalAmount", "itemQuantityCount"]) {
+    if (value[key] !== undefined) summary[key] = value[key];
+  }
+  if (Array.isArray(value.shipments)) {
+    summary.shipments = value.shipments.filter(isRecord).map((shipment) => {
+      const result: Record<string, unknown> = {};
+      for (const key of ["status", "estimatedDeliveryTime", "totalArrivalTimeInMinutes"]) {
+        if (shipment[key] !== undefined) result[key] = shipment[key];
+      }
+      if (Array.isArray(shipment.products)) {
+        result.products = shipment.products.filter(isRecord).map((product) => {
+          const item: Record<string, unknown> = {};
+          for (const key of ["productName", "status", "quantity", "price", "totalPrice"]) {
+            if (product[key] !== undefined) item[key] = product[key];
+          }
+          return item;
+        });
+      }
+      return result;
+    });
+  }
+  return summary;
 }
 
 async function callMcpTool(
@@ -213,7 +254,13 @@ async function callMcpTool(
     }
 
     return {
-      output: JSON.stringify({ isError: result.isError, content: result.content }),
+      output: JSON.stringify({
+        isError: result.isError,
+        content: result.content,
+        ...(name === "get_order_detail"
+          ? { orderDetails: getOrderDetailSummary(result.structuredContent) }
+          : {}),
+      }),
       products,
     };
   } catch (error) {
@@ -266,15 +313,22 @@ export async function POST(request: NextRequest) {
 
     const client = await getMcpClient();
     const toolResult = await client.listTools();
+    const orderStatusQuestion = isOrderStatusQuestion(messages);
     const orderHistoryQuestion = isOrderHistoryQuestion(messages);
-    const orderHistory = orderHistoryQuestion ? await getCompleteOrderHistory(client) : undefined;
+    const latestOrderQuestion = orderStatusQuestion && !orderHistoryQuestion;
+    const orderHistory = orderHistoryQuestion
+      ? await getCompleteOrderHistory(client)
+      : latestOrderQuestion
+        ? { pagesChecked: 1, orders: (await getOrderHistoryPage(client, 1)).orders }
+        : undefined;
     const orderHistoryMetadata = orderHistory
       ? {
           orderHistoryPagesChecked: orderHistory.pagesChecked,
           orderHistoryOrdersChecked: orderHistory.orders.length,
         }
       : {};
-    const availableTools = orderHistoryQuestion
+    const needsOrderContext = orderHistoryQuestion || orderStatusQuestion;
+    const availableTools = needsOrderContext
       ? toolResult.tools.filter((tool) => tool.name === "get_order_detail")
       : toolResult.tools.filter((tool) => tool.name !== "zepto_shop");
     const tools = availableTools.map((tool) => ({
@@ -319,7 +373,9 @@ export async function POST(request: NextRequest) {
       const toolCallsUsed: string[] = orderHistory ? ["list_order_history"] : [];
       const products: Product[] = [];
       const executedToolCalls = new Set<string>();
-      const instructions = orderHistoryQuestion
+      const instructions = orderStatusQuestion
+        ? "You are the user's personal Zepto shopping assistant. The order-history result contains recent orders, newest first. For a general status question, use the first order as the latest order; if the user gives an order code or asks about an older order, match that code in the supplied history. Call get_order_detail with the matched history record's internal id (not its display code). Use the returned structured orderDetails fields, especially formattedStatus and shipment statuses, to report the verified status and relevant item names. If no order is present or the detail lookup fails, say so plainly and do not invent a status."
+        : orderHistoryQuestion
         ? "You are the user's personal Zepto shopping assistant. Search every order in the complete order-history tool result provided in this conversation. Look for the requested product and reasonable name variations. If found, use the date or timestamp in the matching history record when present; call get_order_detail only if the record has no usable date. If detail lookup fails, say you found the order but could not verify its date; never claim it was absent or invent a date. If not found in the complete history result, say that. Do not query order history again."
         : "You are the user's personal Zepto shopping assistant. Keep conversations focused on products, groceries, carts, orders, and deliveries; politely redirect unrelated questions. Help the user find products, add requested items to their cart, check the cart, and guide checkout with as few unnecessary questions as possible. Use tools for current product and account information, and never invent results. When product-search tools return results, give a short introduction because the app displays the matching products as cards. Before any order-creation or payment tool, get available payment methods, show the exact items, quantities, total, and selected payment method, then ask the user to confirm that exact order. Never submit an order or start payment before the user explicitly confirms that summary. Do not claim an order was placed unless the tool confirms success.";
 
@@ -404,7 +460,9 @@ export async function POST(request: NextRequest) {
       baseURL: process.env.OPENAI_BASE_URL,
     });
 
-    const systemPrompt = orderHistoryQuestion
+    const systemPrompt = orderStatusQuestion
+      ? "You are the user's personal Zepto shopping assistant. The order-history result contains recent orders, newest first. For a general status question, use the first order as the latest order; if the user gives an order code or asks about an older order, match that code in the supplied history. Call get_order_detail with the matched history record's internal id (not its display code). Use the returned structured orderDetails fields, especially formattedStatus and shipment statuses, to report the verified status and relevant item names. If no order is present or the detail lookup fails, say so plainly and do not invent a status."
+      : orderHistoryQuestion
       ? "You are the user's personal Zepto shopping assistant. Search every order in the complete order-history tool result provided in this conversation. Look for the requested product and reasonable name variations. If found, use the date or timestamp in the matching history record when present; call get_order_detail only if the record has no usable date. If detail lookup fails, say you found the order but could not verify its date; never claim it was absent or invent a date. If not found in the complete history result, say that. Do not query order history again."
       : "You are the user's personal Zepto shopping assistant. Keep conversations focused on products, groceries, carts, orders, and deliveries; politely redirect unrelated questions. Help the user find products, add requested items to their cart, check the cart, and guide checkout with as few unnecessary questions as possible. Use tools for current product and account information, and never invent results. When product-search tools return results, give a short introduction because the app displays the matching products as cards. Before any order-creation or payment tool, get available payment methods, show the exact items, quantities, total, and selected payment method, then ask the user to confirm that exact order. Never submit an order or start payment before the user explicitly confirms that summary. Do not claim an order was placed unless the tool confirms success.";
     const conversation: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
